@@ -1,5 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { sortObjectKeys, buildSignStr, generateSign, verifySign } from '../../utils/epay-crypto';
+import { orderStore } from '../../utils/orderStore';
 
 // ---------------------------------------------------------------------------
 // Type definitions for Epay asynchronous callback parameters
@@ -168,7 +169,29 @@ export default async function handler(
     });
 
     // ---------------------------------------------------------------------
-    // 8. Respond with "success" to acknowledge the callback
+    // 8. Persist the payment status
+    //
+    //     Record the order as "paid" in the in-memory store so that the
+    //     `/api/check-order-status` polling endpoint can return the
+    //     updated status to the frontend.
+    //
+    //     ⚠️  In production, replace this with a real database update.
+    // ---------------------------------------------------------------------
+    if (params.status === '1') {
+      orderStore.setOrderStatus(params.out_trade_no, 'paid');
+      console.info('[Epay Callback] Order marked as paid', {
+        out_trade_no: params.out_trade_no,
+      });
+    } else {
+      orderStore.setOrderStatus(params.out_trade_no, 'failed');
+      console.info('[Epay Callback] Order marked as failed', {
+        out_trade_no: params.out_trade_no,
+        status: params.status,
+      });
+    }
+
+    // ---------------------------------------------------------------------
+    // 9. Respond with "success" to acknowledge the callback
     //
     // Epay expects a plain-text "success" response — any other response
     // (including JSON) will cause Epay to retry the callback later.

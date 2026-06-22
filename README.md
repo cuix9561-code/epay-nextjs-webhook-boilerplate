@@ -193,14 +193,137 @@ If the sign is incorrect, you'll receive:
 epay-nextjs-webhook-boilerplate/
 ├── pages/
 │   └── api/
-│       └── epay-callback.ts   # Next.js API route handler
+│       ├── epay-callback.ts         # Next.js API route handler (Epay webhook)
+│       └── check-order-status.ts    # Order status polling API endpoint
 ├── utils/
-│   └── epay-crypto.ts         # Sign & verification utilities
-├── .env.local                 # Local environment variables (ignored by git)
+│   ├── epay-crypto.ts               # Sign & verification utilities
+│   └── orderStore.ts                # In-memory order status store
+├── .env.local                       # Local environment variables (ignored by git)
 ├── package.json
 ├── tsconfig.json
 └── README.md
 ```
+
+---
+
+## Order Status Polling
+
+After the user is redirected to the payment page (or the Epay QR-code page), the frontend can **poll** the `/api/check-order-status` endpoint to detect when the Epay callback has been received and processed.
+
+### `GET /api/check-order-status?out_trade_no=xxx`
+
+#### Query Parameters
+
+| Parameter       | Type     | Required | Description                                  |
+|-----------------|----------|----------|----------------------------------------------|
+| `out_trade_no`  | `string` | ✅       | The unique order number from your system     |
+
+#### Response
+
+```json
+{
+  "success": true,
+  "status": "paid" | "pending" | "not_found",
+  "orderNo": "ORD-001"
+}
+```
+
+| Scenario                | `status`       | Description                                           |
+|-------------------------|----------------|-------------------------------------------------------|
+| Callback received       | `paid`         | Payment confirmed, order is complete                  |
+| Still waiting           | `pending`      | Order exists but hasn't been paid yet                 |
+| Order never created     | `not_found`    | No record for this `out_trade_no`                     |
+
+If `out_trade_no` is missing or invalid, the endpoint returns:
+
+```json
+{
+  "success": false,
+  "msg": "invalid out_trade_no"
+}
+```
+
+### Frontend Polling Strategy
+
+Below is a recommended polling implementation for your payment page.
+
+```ts
+/**
+ * Poll the order status endpoint until the payment is confirmed
+ * or the maximum number of retries is reached.
+ *
+ * @param outTradeNo - The unique order number from your system
+ * @param onSuccess  - Callback invoked when payment is confirmed
+ * @param onTimeout  - Callback invoked when the polling times out
+ * @param options    - Optional overrides (interval, maxRetries)
+ */
+function pollOrderStatus(
+  outTradeNo: string,
+  onSuccess: () => void,
+  onTimeout: () => void,
+  options?: { intervalMs?: number; maxRetries?: number },
+): { stop: () => void } {
+  const intervalMs = options?.intervalMs ?? 3000; // 3 seconds
+  const maxRetries = options?.maxRetries ?? 30;   // ~90 seconds total
+
+  let retries = 0;
+  let stopped = false;
+
+  const timer = setInterval(async () => {
+    if (stopped) return;
+
+    retries++;
+
+    try {
+      const res = await fetch(
+        `/api/check-order-status?out_trade_no=${encodeURIComponent(outTradeNo)}`,
+      );
+      const data = await res.json();
+
+      if (data.success && data.status === 'paid') {
+        clearInterval(timer);
+        onSuccess();
+        return;
+      }
+    } catch {
+      // Network error — retry on the next tick
+    }
+
+    if (retries >= maxRetries) {
+      clearInterval(timer);
+      onTimeout();
+    }
+  }, intervalMs);
+
+  return {
+    stop: () => {
+      stopped = true;
+      clearInterval(timer);
+    },
+  };
+}
+
+// -----------------------------------------------------------------------
+// Usage example
+// -----------------------------------------------------------------------
+
+// Start polling after the user is redirected to the payment page
+pollOrderStatus(
+  'ORD-001',
+  () => {
+    // Payment confirmed — redirect to success page
+    window.location.href = '/order/success?orderNo=ORD-001';
+  },
+  () => {
+    // Timed out — show an error message
+    alert('Payment verification timed out. Please contact support.');
+  },
+);
+```
+
+> ⚠️ **Note:** Replace the in-memory `OrderStore` with your actual database
+> queries before deploying to production. The in-memory store is lost when
+> the server restarts.
 
 ---
 
